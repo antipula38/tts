@@ -1,13 +1,11 @@
-torch==2.2.0
-torchvision==0.17.0
-torchaudio==2.2.0
-datasets
+torch==2.11.0
+torchvision==0.26.0
+torchaudio==2.11.0
 soundfile
 numpy==1.26.4
 torch_audiomentations
 tqdm
 matplotlib
-pandas
 wandb
 comet_ml
 hydra-core
@@ -15,3 +13,10 @@ hydra-core
 black
 isort
 pre-commit
+
+datasets==3.6.0
+pandas>=2,<3
+pyarrow==19.0.1
+huggingface-hub<1
+wget==3.2
+librosa==0.10.2.post1

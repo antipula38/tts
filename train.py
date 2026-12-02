@@ -1,4 +1,4 @@
-import warnings
+from math import prod
 
 import hydra
 import torch
@@ -6,82 +6,66 @@ from hydra.utils import instantiate
 from omegaconf import OmegaConf
 
 from src.datasets.data_utils import get_dataloaders
-from src.trainer import Trainer
+from src.trainer.trainer import Trainer
 from src.utils.init_utils import set_random_seed, setup_saving_and_logging
 
-warnings.filterwarnings("ignore", category=UserWarning)
 
-
-@hydra.main(version_base=None, config_path="src/configs", config_name="baseline")
+@hydra.main(version_base=None, config_path="src/configs", config_name="hifigan_v2")
 def main(config):
-    """
-    Main script for training. Instantiates the model, optimizer, scheduler,
-    metrics, logger, writer, and dataloaders. Runs Trainer to train and
-    evaluate the model.
-
-    Args:
-        config (DictConfig): hydra experiment config.
-    """
     set_random_seed(config.trainer.seed)
-
-    project_config = OmegaConf.to_container(config)
+    project_config = OmegaConf.to_container(config, resolve=True)
     logger = setup_saving_and_logging(config)
-    writer = instantiate(config.writer, logger, project_config)
+    writer = instantiate(config.writer, logger=logger, project_config=project_config, _recursive_=False, _convert_="all")
 
-    if config.trainer.device == "auto":
-        device = "cuda" if torch.cuda.is_available() else "cpu"
-    else:
-        device = config.trainer.device
+    device_name = config.trainer.device
+    if device_name == "auto":
+        if torch.cuda.is_available():
+            device_name = "cuda"
+        elif torch.backends.mps.is_available():
+            device_name = "mps"
+        else:
+            device_name = "cpu"
+    device = torch.device(device_name)
 
-    # setup text_encoder
-    text_encoder = instantiate(config.text_encoder)
+    hop_size = config.audio.hop_size
+    upsample_factor = prod(kernel // 2 for kernel in config.model.generator.upsample_kernels)
+    if hop_size != upsample_factor or config.datasets.train.segment_size % hop_size:
+        raise ValueError("The hop must equal the upsample factor and divide the training segment size.")
 
-    # setup data_loader instances
-    # batch_transforms should be put on device
-    dataloaders, batch_transforms = get_dataloaders(config, text_encoder, device)
-
-    # build model architecture, then print to console
-    model = instantiate(config.model, n_tokens=len(text_encoder)).to(device)
+    dataloaders = get_dataloaders(config, device)
+    
+    model = instantiate(config.model).to(device)
     logger.info(model)
 
-    # get function handles of loss and metrics
-    loss_function = instantiate(config.loss_function).to(device)
-
-    metrics = {"train": [], "inference": []}
-    for metric_type in ["train", "inference"]:
-        for metric_config in config.metrics.get(metric_type, []):
-            # use text_encoder in metrics
-            metrics[metric_type].append(
-                instantiate(metric_config, text_encoder=text_encoder)
-            )
-
-    # build optimizer, learning rate scheduler
-    trainable_params = filter(lambda p: p.requires_grad, model.parameters())
-    optimizer = instantiate(config.optimizer, params=trainable_params)
-    lr_scheduler = instantiate(config.lr_scheduler, optimizer=optimizer)
-
-    # epoch_len = number of iterations for iteration-based training
-    # epoch_len = None or len(dataloader) for epoch-based training
-    epoch_len = config.trainer.get("epoch_len")
-
-    trainer = Trainer(
-        model=model,
-        criterion=loss_function,
-        metrics=metrics,
-        optimizer=optimizer,
-        lr_scheduler=lr_scheduler,
-        text_encoder=text_encoder,
-        config=config,
-        device=device,
-        dataloaders=dataloaders,
-        epoch_len=epoch_len,
-        logger=logger,
-        writer=writer,
-        batch_transforms=batch_transforms,
-        skip_oom=config.trainer.get("skip_oom", True),
-    )
-
-    trainer.train()
+    optimizer_g = instantiate(config.optimizer, params=model.generator.parameters())
+    optimizer_d = instantiate(config.optimizer, params=model.discriminators.parameters())
+    scheduler_g = instantiate(config.lr_scheduler, optimizer=optimizer_g)
+    scheduler_d = instantiate(config.lr_scheduler, optimizer=optimizer_d)
+    
+    try:
+        mel_input = instantiate(config.mel).to(device)
+        mel_loss = instantiate(config.mel, _target_="src.transforms.log_mel.LogMelSpectrogram", fmax=config.audio.fmax_loss).to(device)
+        trainer = Trainer(
+            model=model,
+            criterion=instantiate(config.loss_function),
+            metrics={"train": [], "inference": []},
+            optimizer=optimizer_g,
+            lr_scheduler=scheduler_g,
+            optimizer_d=optimizer_d,
+            scheduler_d=scheduler_d,
+            mel_input=mel_input,
+            mel_loss=mel_loss,
+            text_encoder=None,
+            config=config,
+            device=device,
+            dataloaders=dataloaders,
+            logger=logger,
+            writer=writer,
+            skip_oom=False,
+        )
+        trainer.train()
+    finally:
+        writer.close()
 
 
 if __name__ == "__main__":

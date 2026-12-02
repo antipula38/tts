@@ -40,7 +40,8 @@ class CometMLWriter:
         try:
             import comet_ml
 
-            comet_ml.login()
+            if mode == "online":
+                comet_ml.login()
 
             self.run_id = run_id
 
@@ -256,3 +257,6 @@ class CometMLWriter:
 
     def add_embedding(self, embedding_name, embedding):
         raise NotImplementedError()
+
+    def close(self):
+        self.exp.end()

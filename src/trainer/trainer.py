@@ -1,123 +1,190 @@
-from pathlib import Path
+import random
 
-import pandas as pd
+import torch
+from omegaconf import OmegaConf
+from torch.nn import functional as F
 
-from src.logger.utils import plot_spectrogram
 from src.metrics.tracker import MetricTracker
-from src.metrics.utils import calc_cer, calc_wer
 from src.trainer.base_trainer import BaseTrainer
+from src.metrics.mos import NISQATTSMetric
 
 
 class Trainer(BaseTrainer):
-    """
-    Trainer class. Defines the logic of batch logging and processing.
-    """
+    def __init__(self, optimizer_d, scheduler_d, mel_input, mel_loss, **kwargs):
+        self.optimizer_d = optimizer_d
+        self.scheduler_d = scheduler_d
+        self.mel_input = mel_input
+        self.mel_loss = mel_loss
+        super().__init__(**kwargs)
+        self.evaluation_metrics = MetricTracker("loss_mel", writer=self.writer)
 
-    def process_batch(self, batch, metrics: MetricTracker):
-        """
-        Run batch through the model, compute metrics, compute loss,
-        and do training step (during training stage).
+    def train(self):
+        self._train_process()
 
-        The function expects that criterion aggregates all losses
-        (if there are many) into a single one defined in the 'loss' key.
+    def _train_epoch(self, epoch):
+        logs = super()._train_epoch(epoch)
+        self.lr_scheduler.step()
+        self.scheduler_d.step()
+        return logs
 
-        Args:
-            batch (dict): dict-based batch containing the data from
-                the dataloader.
-            metrics (MetricTracker): MetricTracker object that computes
-                and aggregates the metrics. The metrics depend on the type of
-                the partition (train or inference).
-        Returns:
-            batch (dict): dict-based batch containing the data from
-                the dataloader (possibly transformed via batch transform),
-                model outputs, and losses.
-        """
+    def process_batch(self, batch, metrics):
         batch = self.move_batch_to_device(batch)
-        batch = self.transform_batch(batch)  # transform batch on device -- faster
+        real = batch["audio"]
+        generated = self.model(self.mel_input(real))
+        mel_error = F.l1_loss(self.mel_loss(generated), self.mel_loss(real))
+        batch["generated"] = generated.detach()
 
-        metric_funcs = self.metrics["inference"]
-        if self.is_train:
-            metric_funcs = self.metrics["train"]
-            self.optimizer.zero_grad()
+        mos_waveforms = getattr(self, "_mos_waveforms", None)
+        if mos_waveforms is not None:
+            mos_waveforms.extend(batch["generated"].cpu().unbind(dim=0))
 
-        outputs = self.model(**batch)
-        batch.update(outputs)
+        if not self.is_train:
+            metrics.update("loss_mel", mel_error.item())
+            limit = self.cfg_trainer.validation_examples_to_log
+            remaining = max(0, limit - len(self._validation_examples))
 
-        all_losses = self.criterion(**batch)
-        batch.update(all_losses)
+            for index in range(min(remaining, real.size(0))):
+                example = {
+                    "audio_ids": batch["audio_ids"][index],
+                    "text": batch["text"][index],
+                    "reference": real[index].detach().cpu(),
+                    "generated": generated[index].detach().cpu(),
+                }
+                self._validation_examples.append(example)
 
-        if self.is_train:
-            batch["loss"].backward()  # sum of all losses is always called loss
-            self._clip_grad_norm()
+            return batch
+
+        self.optimizer_d.zero_grad(set_to_none=True)
+        real_outputs = self.model.discriminate(real)
+        fake_outputs = self.model.discriminate(generated.detach())
+        discriminator_loss = self.criterion.discriminator(real_outputs, fake_outputs)
+        del real_outputs, fake_outputs
+        discriminator_loss.backward()
+        self.optimizer_d.step()
+        self.optimizer_d.zero_grad(set_to_none=True)
+
+        self.optimizer.zero_grad(set_to_none=True)
+        self.model.discriminators.requires_grad_(False)
+
+        try:
+            with torch.no_grad():
+                real_outputs = self.model.discriminate(real)
+            fake_outputs = self.model.discriminate(generated)
+            losses = self.criterion.generator(real_outputs, fake_outputs, mel_error)
+            losses["loss"].backward()
             self.optimizer.step()
-            if self.lr_scheduler is not None:
-                self.lr_scheduler.step()
+        finally:
+            self.model.discriminators.requires_grad_(True)
 
-        # update metrics for each loss (in case of multiple losses)
-        for loss_name in self.config.writer.loss_names:
-            metrics.update(loss_name, batch[loss_name].item())
-
-        for met in metric_funcs:
-            metrics.update(met.name, met(**batch))
+        losses["loss_d"] = discriminator_loss
+        for name, value in losses.items():
+            batch[name] = value.detach()
+            metrics.update(name, batch[name].item())
         return batch
 
     def _log_batch(self, batch_idx, batch, mode="train"):
-        """
-        Log data from batch. Calls self.writer.add_* to log data
-        to the experiment tracker.
+        if mode != "val":
+            return
 
-        Args:
-            batch_idx (int): index of the current batch.
-            batch (dict): dict-based batch after going through
-                the 'process_batch' function.
-            mode (str): train or inference. Defines which logging
-                rules to apply.
-        """
-        # method to log data from you batch
-        # such as audio, text or images, for example
+        sample_rate = self.config.audio.sample_rate
+        for example in self._validation_examples:
+            name = f'{example["audio_ids"]}_step_{self.writer.step}'
+            self.writer.add_audio(f"{name}_generated.wav", example["generated"], sample_rate)
+            self.writer.add_audio(f"{name}_reference.wav", example["reference"], sample_rate)
+            self.writer.add_text(f"{name}_text", example["text"])
 
-        # logging scheme might be different for different partitions
-        if mode == "train":  # the method is called only every self.log_step steps
-            self.log_spectrogram(**batch)
-        else:
-            # Log Stuff
-            self.log_spectrogram(**batch)
-            self.log_predictions(**batch)
+    def _save_checkpoint(self, epoch, save_best=False, only_best=False):
+        state = {
+            "epoch": epoch,
+            "monitor_best": self.mnt_best,
+            "config": OmegaConf.to_container(self.config, resolve=True),
+            "state_dict": self.model.state_dict(),
+            "optimizer": self.optimizer.state_dict(),
+            "optimizer_d": self.optimizer_d.state_dict(),
+            "lr_scheduler": self.lr_scheduler.state_dict(),
+            "scheduler_d": self.scheduler_d.state_dict(),
+            "python_rng": random.getstate(),
+            "torch_rng": torch.get_rng_state(),
+            "cuda_rng": torch.cuda.get_rng_state(self.device) if self.device.type == "cuda" else None,
+        }
+        names = ["last.pth"]
+        if save_best:
+            names.append("model_best.pth")
 
-    def log_spectrogram(self, spectrogram, **batch):
-        spectrogram_for_plot = spectrogram[0].detach().cpu()
-        image = plot_spectrogram(spectrogram_for_plot)
-        self.writer.add_image("spectrogram", image)
+        measurement = getattr(self, "_nisqa_for_checkpoint", None)
+        if measurement is not None and measurement[0] == epoch:
+            score = measurement[1]
+            state["nisqa_tts_val"] = score
 
-    def log_predictions(
-        self, text, log_probs, log_probs_length, audio_path, examples_to_log=10, **batch
-    ):
-        # TODO add beam search
-        # Note: by improving text encoder and metrics design
-        # this logging can also be improved significantly
+            best_path = self.checkpoint_dir / "best_nisqa.pth"
+            best_score = float("-inf")
+            if best_path.is_file():
+                previous_best = torch.load(
+                    best_path,
+                    map_location="cpu",
+                    weights_only=True,
+                    mmap=True,
+                )
+                best_score = previous_best["nisqa_tts_val"]
 
-        argmax_inds = log_probs.cpu().argmax(-1).numpy()
-        argmax_inds = [
-            inds[: int(ind_len)]
-            for inds, ind_len in zip(argmax_inds, log_probs_length.numpy())
-        ]
-        argmax_texts_raw = [self.text_encoder.decode(inds) for inds in argmax_inds]
-        argmax_texts = [self.text_encoder.ctc_decode(inds) for inds in argmax_inds]
-        tuples = list(zip(argmax_texts, text, argmax_texts_raw, audio_path))
+            if score > best_score:
+                names.append("best_nisqa.pth")
 
-        rows = {}
-        for pred, target, raw_pred, audio_path in tuples[:examples_to_log]:
-            target = self.text_encoder.normalize_text(target)
-            wer = calc_wer(target, pred) * 100
-            cer = calc_cer(target, pred) * 100
+        for name in names:
+            destination = self.checkpoint_dir / name
+            temporary = destination.with_suffix(".tmp")
+            try:
+                torch.save(state, temporary)
+                temporary.replace(destination)
+            finally:
+                temporary.unlink(missing_ok=True)
 
-            rows[Path(audio_path).name] = {
-                "target": target,
-                "raw prediction": raw_pred,
-                "predictions": pred,
-                "wer": wer,
-                "cer": cer,
-            }
-        self.writer.add_table(
-            "predictions", pd.DataFrame.from_dict(rows, orient="index")
-        )
+        self.logger.info(f"Saved checkpoint at epoch {epoch}.")
+
+
+    def _resume_checkpoint(self, resume_path):
+        checkpoint = torch.load(resume_path, map_location="cpu", weights_only=True)
+        curr_config = OmegaConf.to_container(self.config, resolve=True)
+        for name in ("model", "audio", "mel", "loss_function", "optimizer", "lr_scheduler"):
+            if checkpoint["config"][name] != curr_config[name]:
+                raise ValueError(f"The checkpoint uses a different {name} configuration.")
+        self.mnt_best = checkpoint["monitor_best"]
+        self.start_epoch = checkpoint["epoch"] + 1
+
+        self.model.load_state_dict(checkpoint["state_dict"])
+        self.optimizer.load_state_dict(checkpoint["optimizer"])
+        self.optimizer_d.load_state_dict(checkpoint["optimizer_d"])
+        self.lr_scheduler.load_state_dict(checkpoint["lr_scheduler"])
+        self.scheduler_d.load_state_dict(checkpoint["scheduler_d"])
+        
+        random.setstate(checkpoint["python_rng"])
+        torch.set_rng_state(checkpoint["torch_rng"])
+        if self.device.type == "cuda" and checkpoint["cuda_rng"] is not None:
+            torch.cuda.set_rng_state(checkpoint["cuda_rng"], self.device)
+        self.logger.info(f"Checkpoint loaded. Resume training from epoch {self.start_epoch}")
+    
+    def _evaluation_epoch(self, epoch, part, dataloader):
+        self._validation_examples = []
+
+        collect_mos = part == "val" and epoch % 5 == 0
+        mos_waveforms = [] if collect_mos else None
+        self._mos_waveforms = mos_waveforms
+
+        try:
+            logs = super()._evaluation_epoch(epoch, part, dataloader)
+        finally:
+            self._mos_waveforms = None
+
+        if collect_mos:
+            score = NISQATTSMetric()(mos_waveforms,int(self.config.audio.sample_rate))
+            self._nisqa_for_checkpoint = (epoch, float(score))
+
+            self.writer.exp.log_metric(
+                "nisqa_tts_val",
+                score,
+                step=epoch,
+                epoch=epoch,
+                include_context=False,
+            )
+
+        return logs

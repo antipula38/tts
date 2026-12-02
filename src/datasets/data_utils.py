@@ -2,7 +2,7 @@ from itertools import repeat
 
 from hydra.utils import instantiate
 
-from src.datasets.collate import collate_fn
+from src.datasets.ljspeech_dataset import get_splits
 from src.utils.init_utils import set_worker_seed
 
 
@@ -18,73 +18,29 @@ def inf_loop(dataloader):
         yield from loader
 
 
-def move_batch_transforms_to_device(batch_transforms, device):
-    """
-    Move batch_transforms to device.
 
-    Notice that batch transforms are applied on the batch
-    that may be on GPU. Therefore, it is required to put
-    batch transforms on the device. We do it here.
+def get_dataloaders(config, device):
+    splits = get_splits(config.datasets.root, config.trainer.seed, config.datasets.validation_size)
 
-    Batch transforms are required to be an instance of nn.Module.
-    If several transforms are applied sequentially, use nn.Sequential
-    in the config (not torchvision.Compose).
-
-    Args:
-        batch_transforms (dict[Callable] | None): transforms that
-            should be applied on the whole batch. Depend on the
-            tensor name.
-        device (str): device to use for batch transforms.
-    """
-    for transform_type in batch_transforms.keys():
-        transforms = batch_transforms.get(transform_type)
-        if transforms is not None:
-            for transform_name in transforms.keys():
-                transforms[transform_name] = transforms[transform_name].to(device)
-
-
-def get_dataloaders(config, text_encoder, device):
-    """
-    Create dataloaders for each of the dataset partitions.
-    Also creates instance and batch transforms.
-
-    Args:
-        config (DictConfig): hydra experiment config.
-        text_encoder (CTCTextEncoder): instance of the text encoder
-            for the datasets.
-        device (str): device to use for batch transforms.
-    Returns:
-        dataloaders (dict[DataLoader]): dict containing dataloader for a
-            partition defined by key.
-        batch_transforms (dict[Callable] | None): transforms that
-            should be applied on the whole batch. Depend on the
-            tensor name.
-    """
-    # transforms or augmentations init
-    batch_transforms = instantiate(config.transforms.batch_transforms)
-    move_batch_transforms_to_device(batch_transforms, device)
-
-    # dataloaders init
     dataloaders = {}
-    for dataset_partition in config.datasets.keys():
-        # dataset partition init
-        dataset = instantiate(
-            config.datasets[dataset_partition], text_encoder=text_encoder
-        )  # instance transforms are defined inside
+    for part, audio_ids in splits.items():
+        is_train = part == "train"
+        dataset = instantiate(config.datasets[part], audio_ids=audio_ids)
 
-        assert config.dataloader.batch_size <= len(dataset), (
-            f"The batch size ({config.dataloader.batch_size}) cannot "
-            f"be larger than the dataset length ({len(dataset)})"
-        )
+        batch_size = config.dataloader.batch_size if is_train else 1
+        num_workers = config.dataloader.num_workers
+        if not is_train:
+            num_workers = min(1, num_workers)
 
-        partition_dataloader = instantiate(
+        dataloaders[part] = instantiate(
             config.dataloader,
             dataset=dataset,
-            collate_fn=collate_fn,
-            drop_last=(dataset_partition == "train"),
-            shuffle=(dataset_partition == "train"),
+            batch_size=batch_size,
+            num_workers=num_workers,
+            drop_last=is_train,
+            shuffle=False,
+            pin_memory=device.type == "cuda",
             worker_init_fn=set_worker_seed,
         )
-        dataloaders[dataset_partition] = partition_dataloader
 
-    return dataloaders, batch_transforms
+    return dataloaders

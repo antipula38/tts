@@ -1,0 +1,6 @@
+defaults:
+  - hifigan_v2
+  - _self_
+
+generator:
+  initial_channels: 512

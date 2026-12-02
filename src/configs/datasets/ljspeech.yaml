@@ -1,0 +1,13 @@
+root: "data/LJSpeech-1.1"
+validation_size: 150
+
+train:
+  _target_: src.datasets.ljspeech_dataset.LJSpeechDataset
+  root: ${datasets.root}
+  sample_rate: ${audio.sample_rate}
+  segment_size: 8192
+
+val:
+  _target_: ${datasets.train._target_}
+  root: ${datasets.root}
+  sample_rate: ${audio.sample_rate}

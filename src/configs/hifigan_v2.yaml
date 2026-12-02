@@ -1,0 +1,4 @@
+defaults:
+  - vocoder
+  - model: hifigan_v2
+  - _self_

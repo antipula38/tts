@@ -1,0 +1,19 @@
+# @package _global_
+defaults:
+  - /experiments/v1_baseline
+  - _self_
+
+model:
+  msd:
+    settings:
+      # in_channels, out_channels, kernel_size, stride, groups, padding
+      - [1, 192, 15, 1, 1, 7]
+      - [192, 192, 41, 2, 4, 20]
+      - [192, 384, 41, 2, 16, 20]
+      - [384, 768, 41, 4, 16, 20]
+      - [768, 1536, 41, 4, 16, 20]
+      - [1536, 1536, 41, 1, 16, 20]
+      - [1536, 1536, 5, 1, 1, 2]
+
+writer:
+  run_name: v1_msd_large

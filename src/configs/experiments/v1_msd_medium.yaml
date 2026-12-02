@@ -1,0 +1,13 @@
+# @package _global_
+defaults:
+  - /hifigan_v2
+  - override /model: hifigan_v1
+  - _self_
+
+trainer:
+  device: mps
+  n_epochs: 20
+
+writer:
+  mode: offline
+  run_name: v1_baseline

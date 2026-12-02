@@ -1,0 +1,70 @@
+defaults:
+  - datasets: ljspeech
+  - _self_
+
+audio:
+  sample_rate: 22050
+  n_fft: 1024
+  win_size: 1024
+  hop_size: 256
+  n_mels: 80
+  fmin: 0
+  fmax_input: 8000
+  fmax_loss: null
+
+mel:
+  _target_: src.transforms.log_mel.LogMelSpectrogram
+  sample_rate: ${audio.sample_rate}
+  n_fft: ${audio.n_fft}
+  win_size: ${audio.win_size}
+  hop_size: ${audio.hop_size}
+  n_mels: ${audio.n_mels}
+  fmin: ${audio.fmin}
+  fmax: ${audio.fmax_input}
+
+dataloader:
+  _target_: torch.utils.data.DataLoader
+  batch_size: 16
+  num_workers: 4
+
+optimizer:
+  _target_: torch.optim.AdamW
+  _convert_: all
+  lr: 0.0002
+  betas: [0.8, 0.99]
+  weight_decay: 0.01
+
+lr_scheduler:
+  _target_: torch.optim.lr_scheduler.ExponentialLR
+  gamma: 0.999
+
+loss_function:
+  _target_: src.loss.hifigan_loss.HiFiGANLoss
+  feature_weight: 2
+  mel_weight: 45
+
+writer:
+  _target_: src.logger.CometMLWriter
+  project_name: hifigan
+  workspace: null
+  run_name: hifigan_v2
+  mode: online
+  id_length: 32
+  loss_names: [loss, loss_d, loss_adv, loss_fm, loss_mel]
+
+trainer:
+  n_epochs: 3100
+  log_step: 100
+  save_period: 1
+  device_tensors: [audio]
+  resume_from: null
+  device: auto
+  override: false
+  monitor: "off"
+  save_dir: saved
+  validation_examples_to_log: 2
+  seed: 42
+
+hydra:
+  job:
+    chdir: false
