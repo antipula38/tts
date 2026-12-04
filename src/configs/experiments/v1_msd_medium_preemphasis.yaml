@@ -1,0 +1,20 @@
+# @package _global_
+defaults:
+  - /experiments/v1_msd_medium
+  - _self_
+
+model:
+  msd:
+    pre_emphasis: 0.85
+    settings:
+      # in_channels, out_channels, kernel_size, stride, groups, padding
+      - [1, 128, 15, 1, 1, 7]
+      - [128, 128, 41, 2, 4, 20]
+      - [128, 256, 41, 2, 8, 20]
+      - [256, 512, 41, 4, 8, 20]
+      - [512, 1024, 41, 4, 8, 20]
+      - [1024, 1024, 41, 1, 8, 20]
+      - [1024, 1024, 5, 1, 1, 2]
+
+writer:
+  run_name: v1_msd_medium_groups8_preemphasis0_85

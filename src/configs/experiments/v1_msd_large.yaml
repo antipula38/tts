@@ -1,6 +1,6 @@
 # @package _global_
 defaults:
-  - /experiments/v1_baseline
+  - /experiments/v1_msd_medium
   - _self_
 
 model:

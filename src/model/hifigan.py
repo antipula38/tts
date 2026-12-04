@@ -127,8 +127,9 @@ class ScaleDiscriminator(ConvDiscriminator):
 
 
 class MSD(nn.Module):
-    def __init__(self, settings, output_conv, downsample, negative_slope):
+    def __init__(self, settings, output_conv, downsample, negative_slope, pre_emphasis=0.0):
         super().__init__()
+        self.pre_emphasis = pre_emphasis
         self.discriminators = nn.ModuleList(ScaleDiscriminator(norm, settings, output_conv, negative_slope) for norm in (spectral_norm, weight_norm, weight_norm))
         self.downsample = nn.AvgPool1d(**downsample)
 
@@ -137,7 +138,13 @@ class MSD(nn.Module):
         for index, discriminator in enumerate(self.discriminators):
             if index:
                 audio = self.downsample(audio)
-            results.append(discriminator(audio))
+            scale_audio = audio
+            if index == 0 and self.pre_emphasis > 0:
+                first_part = (1.0 - self.pre_emphasis) * audio[..., :1]
+                second_part = audio[..., 1:] - self.pre_emphasis * audio[..., :-1]
+                scale_audio = torch.cat((first_part, second_part), dim=-1)
+
+            results.append(discriminator(scale_audio))
         return results
 
 
