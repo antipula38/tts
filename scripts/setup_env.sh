@@ -8,7 +8,7 @@ fi
 .venv/bin/python -c 'import sys; sys.exit(0 if sys.version_info[:2] == (3, 12) else "Use Python 3.12 for .venv.")'
 
 if [[ "$(uname -s)" == Linux ]]; then
-    uv pip install --python .venv/bin/python --torch-backend=cpu -r requirements
+    uv pip install --python .venv/bin/python --torch-backend=cpu -r requirements.txt
 else
-    uv pip install --python .venv/bin/python -r requirements
+    uv pip install --python .venv/bin/python -r requirements.txt
 fi
