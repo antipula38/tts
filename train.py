@@ -27,11 +27,6 @@ def main(config):
             device_name = "cpu"
     device = torch.device(device_name)
 
-    hop_size = config.audio.hop_size
-    upsample_factor = prod(kernel // 2 for kernel in config.model.generator.upsample_kernels)
-    if hop_size != upsample_factor or config.datasets.train.segment_size % hop_size:
-        raise ValueError("The hop must equal the upsample factor and divide the training segment size.")
-
     dataloaders = get_dataloaders(config, device)
     
     model = instantiate(config.model).to(device)

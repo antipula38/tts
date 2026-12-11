@@ -46,8 +46,16 @@ class LJSpeechDataset(Dataset):
 
             for line in metadata_path.read_text(encoding="utf-8").splitlines():
                 fields = line.split("|", 2)
-                if len(fields) >= 2 and fields[1].strip():
-                    self.transcripts[fields[0].strip()] = fields[1].strip()
+
+                if len(fields) < 2:
+                    continue
+                audio_id = fields[0].strip()
+                original = fields[1].strip()
+                normalized = fields[2].strip() if len(fields) == 3 else ""
+
+                transcript = normalized or original
+                if audio_id and transcript:
+                    self.transcripts[audio_id] = transcript
 
     def __len__(self):
         return len(self.audio_ids)

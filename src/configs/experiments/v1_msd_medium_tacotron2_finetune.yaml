@@ -1,0 +1,31 @@
+# @package _global_
+defaults:
+  - /experiments/v1_msd_medium_preemphasis
+  - _self_
+
+datasets:
+  tacotron2_mel_dir: data/tacotron2_ljspeech_mels
+  train:
+    _target_: src.datasets.tacotron2_ljspeech.Tacotron2LJSpeechDataset
+    mel_dir: ${datasets.tacotron2_mel_dir}
+    hop_size: ${audio.hop_size}
+    n_mels: ${audio.n_mels}
+  val:
+    _target_: ${datasets.train._target_}
+    mel_dir: ${datasets.tacotron2_mel_dir}
+    hop_size: ${audio.hop_size}
+    n_mels: ${audio.n_mels}
+
+optimizer:
+  lr: 0.00005
+
+trainer:
+  n_epochs: 50
+  device_tensors: [audio, mel]
+  from_pretrained: null
+  monitor: "off"
+  nisqa_patience: 3
+  save_period: 1
+
+writer:
+  run_name: v1_msd_medium_groups8_preemphasis0_85_tacotron2_ft

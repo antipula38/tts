@@ -4,7 +4,6 @@ from torch.nn import functional as F
 from torch.nn.utils import spectral_norm, weight_norm
 
 
-
 def normalized_generator_conv(layer, weight_init, use_weight_norm):
     nn.init.normal_(layer.weight, **weight_init)
     return weight_norm(layer) if use_weight_norm else layer
@@ -118,6 +117,7 @@ class MPD(nn.Module):
 class ScaleDiscriminator(ConvDiscriminator):
     def __init__(self, normalization, settings, output_conv, negative_slope):
         layers = []
+
         for in_channels, out_channels, kernel, stride, groups, padding in settings:
             convolution = nn.Conv1d(in_channels, out_channels, kernel, stride=stride, padding=padding, groups=groups)
             layers.append(normalization(convolution))
@@ -130,7 +130,10 @@ class MSD(nn.Module):
     def __init__(self, settings, output_conv, downsample, negative_slope, pre_emphasis=0.0):
         super().__init__()
         self.pre_emphasis = pre_emphasis
-        self.discriminators = nn.ModuleList(ScaleDiscriminator(norm, settings, output_conv, negative_slope) for norm in (spectral_norm, weight_norm, weight_norm))
+        self.discriminators = nn.ModuleList(
+            ScaleDiscriminator(norm, settings, output_conv, negative_slope)
+            for norm in (spectral_norm, weight_norm, weight_norm)
+        )
         self.downsample = nn.AvgPool1d(**downsample)
 
     def forward(self, audio):
@@ -140,8 +143,8 @@ class MSD(nn.Module):
                 audio = self.downsample(audio)
             scale_audio = audio
             if index == 0 and self.pre_emphasis > 0:
-                first_part = (1.0 - self.pre_emphasis) * audio[..., :1]
-                second_part = audio[..., 1:] - self.pre_emphasis * audio[..., :-1]
+                first_part = (1.0 - self.pre_emphasis) * audio[:, :, :1]
+                second_part = audio[:, :, 1:] - self.pre_emphasis * audio[:, :, :-1]
                 scale_audio = torch.cat((first_part, second_part), dim=-1)
 
             results.append(discriminator(scale_audio))

@@ -132,6 +132,23 @@ __pycache__/
 /src/transforms/tacotron2_mel.py
 /text_to_mel.py
 
-/evaluate_utmos.py
-/utmos_scores.csv
 /log_utmos.py
+/smoke_test.py
+/.venv*/
+/LJ001-0002_tacotron2_mel.png
+/utmos_scores.csv
+
+# Downloaded resources and generated files
+/NISQA/
+/data/
+/resources/
+/saved/
+/outputs/
+/results/
+/synthesized/
+/.cometml-runs/
+*.pth
+
+# Local credentials
+.env
+.comet.config

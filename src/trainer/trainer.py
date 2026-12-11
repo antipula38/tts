@@ -15,6 +15,8 @@ class Trainer(BaseTrainer):
         self.scheduler_d = scheduler_d
         self.mel_input = mel_input
         self.mel_loss = mel_loss
+        self._nisqa_best_score = float("-inf")
+        self._nisqa_no_improvement = 0
         super().__init__(**kwargs)
         self.evaluation_metrics = MetricTracker("loss_mel", writer=self.writer)
 
@@ -30,7 +32,8 @@ class Trainer(BaseTrainer):
     def process_batch(self, batch, metrics):
         batch = self.move_batch_to_device(batch)
         real = batch["audio"]
-        generated = self.model(self.mel_input(real))
+        mel = batch["mel"] if "mel" in batch else self.mel_input(real)
+        generated = self.model(mel)
         mel_error = F.l1_loss(self.mel_loss(generated), self.mel_loss(real))
         batch["generated"] = generated.detach()
 
@@ -106,6 +109,8 @@ class Trainer(BaseTrainer):
             "python_rng": random.getstate(),
             "torch_rng": torch.get_rng_state(),
             "cuda_rng": torch.cuda.get_rng_state(self.device) if self.device.type == "cuda" else None,
+            "nisqa_best_score": self._nisqa_best_score,
+            "nisqa_no_improvement": self._nisqa_no_improvement,
         }
         names = ["last.pth"]
         if save_best:
@@ -144,6 +149,8 @@ class Trainer(BaseTrainer):
 
     def _resume_checkpoint(self, resume_path):
         checkpoint = torch.load(resume_path, map_location="cpu", weights_only=True)
+        self._nisqa_best_score = checkpoint.get("nisqa_best_score", float("-inf"))
+        self._nisqa_no_improvement = checkpoint.get("nisqa_no_improvement", 0)
         curr_config = OmegaConf.to_container(self.config, resolve=True)
         for name in ("model", "audio", "mel", "loss_function", "optimizer", "lr_scheduler"):
             if checkpoint["config"][name] != curr_config[name]:
@@ -188,3 +195,29 @@ class Trainer(BaseTrainer):
             )
 
         return logs
+
+    def _monitor_performance(self, logs, not_improved_count):
+        best, stop, not_improved_count = super()._monitor_performance(
+            logs, not_improved_count
+        )
+
+        patience = self.cfg_trainer.get("nisqa_patience", 0)
+        measurement = getattr(self, "_nisqa_for_checkpoint", None)
+
+        if patience <= 0 or measurement is None or measurement[0] != logs["epoch"]:
+            return best, stop, not_improved_count
+
+        _, score = measurement
+        if score > self._nisqa_best_score:
+            self._nisqa_best_score = score
+            self._nisqa_no_improvement = 0
+        else:
+            self._nisqa_no_improvement += 1
+
+        if self._nisqa_no_improvement >= patience:
+            self.logger.info(
+                "Early stopping: NISQA-TTS did not improve for %d checks.", patience
+            )
+            stop = True
+
+        return best, stop, not_improved_count

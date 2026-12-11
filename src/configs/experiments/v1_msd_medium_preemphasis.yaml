@@ -15,6 +15,10 @@ model:
       - [512, 1024, 41, 4, 8, 20]
       - [1024, 1024, 41, 1, 8, 20]
       - [1024, 1024, 5, 1, 1, 2]
+trainer:
+  monitor: "off"
+  nisqa_patience: 3
+  save_period: 1
 
 writer:
   run_name: v1_msd_medium_groups8_preemphasis0_85

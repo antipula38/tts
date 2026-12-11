@@ -20,7 +20,7 @@ def synthesize(checkpoint_path, input_path, output_path, device):
     generator_state = {key.removeprefix(prefix): value for key, value in checkpoint["state_dict"].items() if key.startswith(prefix)}
     generator.load_state_dict(generator_state)
     generator.to(device).eval()
-    generator.remove_weight_norm()
+    # generator.remove_weight_norm()
 
     input_path = Path(input_path)
     sample_rate = config.audio.sample_rate

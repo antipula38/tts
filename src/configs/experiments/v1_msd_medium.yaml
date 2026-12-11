@@ -1,7 +1,6 @@
 # @package _global_
 defaults:
-  - /hifigan_v2
-  - override /model: hifigan_v1
+  - /hifigan_v1
   - _self_
 
 trainer:

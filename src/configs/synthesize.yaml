@@ -1,0 +1,28 @@
+defaults:
+  - _self_
+  - override hydra/job_logging: disabled
+  - override hydra/hydra_logging: disabled
+
+dataset:
+  _target_: src.datasets.custom_dir_dataset.CustomDirDataset
+  root: null
+
+query: null
+query_id: query
+checkpoint: ???
+output_dir: synthesized
+device: cpu
+seed: 42
+
+acoustic:
+  source: speechbrain/tts-tacotron2-ljspeech
+  revision: d01e530d6d8e1b388c04b882305867addbed4389
+  model_dir: data/tacotron2_model
+  device: cpu
+
+hydra:
+  output_subdir: null
+  run:
+    dir: .
+  job:
+    chdir: false
