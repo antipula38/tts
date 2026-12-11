@@ -1,79 +1,144 @@
-# Automatic Speech Recognition (ASR) with PyTorch
+# HiFi-GAN speech synthesis
 
-<p align="center">
-  <a href="#about">About</a> •
-  <a href="#installation">Installation</a> •
-  <a href="#how-to-use">How To Use</a> •
-  <a href="#credits">Credits</a> •
-  <a href="#license">License</a>
-</p>
+The project trains a HiFi-GAN vocoder on LJSpeech and fine-tunes it on mel spectrograms predicted by SpeechBrain Tacotron2.
 
-## About
+## Install
 
-This repository contains a template for solving ASR task with PyTorch. This template branch is a part of the [HSE DLA course](https://github.com/markovka17/dla) ASR homework. Some parts of the code are missing (or do not follow the most optimal design choices...) and students are required to fill these parts themselves (as well as writing their own models, etc.).
-
-See the task assignment [here](https://github.com/markovka17/dla/tree/2024/hw1_asr).
-
-## Installation
-
-Follow these steps to install the project:
-
-0. (Optional) Create and activate new environment using [`conda`](https://conda.io/projects/conda/en/latest/user-guide/getting-started.html) or `venv` ([`+pyenv`](https://github.com/pyenv/pyenv)).
-
-   a. `conda` version:
-
-   ```bash
-   # create env
-   conda create -n project_env python=PYTHON_VERSION
-
-   # activate env
-   conda activate project_env
-   ```
-
-   b. `venv` (`+pyenv`) version:
-
-   ```bash
-   # create env
-   ~/.pyenv/versions/PYTHON_VERSION/bin/python3 -m venv project_env
-
-   # alternatively, using default python version
-   python3 -m venv project_env
-
-   # activate env
-   source project_env/bin/activate
-   ```
-
-1. Install all required packages
-
-   ```bash
-   pip install -r requirements.txt
-   ```
-
-2. Install `pre-commit`:
-   ```bash
-   pre-commit install
-   ```
-
-## How To Use
-
-To train a model, run the following command:
+Clone the repository.
 
 ```bash
-python3 train.py -cn=CONFIG_NAME HYDRA_CONFIG_ARGUMENTS
+git clone https://github.com/antipula38/tts.git
+cd tts
 ```
 
-Where `CONFIG_NAME` is a config from `src/configs` and `HYDRA_CONFIG_ARGUMENTS` are optional arguments.
-
-To run inference (evaluate the model or save predictions):
+Install `uv` if it is not already available.
 
 ```bash
-python3 inference.py HYDRA_CONFIG_ARGUMENTS
+python3 -m pip install uv
+uv --version
 ```
 
-## Credits
+Create and activate a virtual environment, then install the project dependencies.
 
-This repository is based on a [PyTorch Project Template](https://github.com/Blinorot/pytorch_project_template).
+```bash
+uv venv --python 3.12 .venv
+source .venv/bin/activate
+bash scripts/setup_env.sh
+python --version
+```
 
-## License
+## Download models and logs
 
-[![License](https://img.shields.io/badge/license-MIT-blue.svg)](/LICENSE)
+Download the fine-tuned HiFi-GAN checkpoint, NISQA-TTS, Tacotron2 and weights.
+
+```bash
+WEIGHTS_URL='https://drive.google.com/file/d/1lN7J88-ig7kbMB80FLj5sylVMCxCFzzE/view'
+.venv/bin/python scripts/download_resources.py models --weights-url "$WEIGHTS_URL"
+```
+
+
+## Demo
+
+Open demo.ipynb in a fresh Google Colab runtime for an example of how to run the inference and evaluation scripts.
+
+## Run inference from the terminal
+
+Use UTF-8 transcriptions with the following layout.
+
+```text
+eval_data/
+└── transcriptions/
+    ├── UtteranceID1.txt
+    └── UtteranceID2.txt
+```
+
+For a local dataset, run:
+
+```bash
+.venv/bin/python synthesize.py \
+  dataset.root=eval_data \
+  checkpoint=resources/checkpoints/best_nisqa.pth \
+  output_dir=results/assignment_synthesis
+```
+
+
+
+To synthesize a typed prompt:
+
+```bash
+.venv/bin/python synthesize.py \
+  'query="I have a pen I have an apple Uh Apple-pen."' \
+  query_id=apple_pen \
+  checkpoint=resources/checkpoints/best_nisqa.pth \
+  output_dir=results/assignment_query
+```
+
+
+## Train on LJSpeech
+
+Extract LJSpeech 1.1 into `data/LJSpeech-1.1` so it contains `metadata.csv` and `wavs/`.
+### Main training
+
+```bash
+MPLBACKEND=Agg .venv/bin/python train.py \
+  --config-name experiments/v1_msd_medium_preemphasis \
+  datasets.root=data/LJSpeech-1.1 \
+  trainer.n_epochs=10 \
+  trainer.nisqa_patience=3 \
+  trainer.save_period=1 \
+  dataloader.batch_size=16 \
+  dataloader.num_workers=2 \
+  writer.mode=online \
+  writer.run_name=test_run
+```
+
+Set `COMET_API_KEY` in your environment for online logging.
+
+### Fine-tune on Tacotron2 mels
+
+Prepare mel spectrograms for the dataset before starting fine-tuning.
+
+```bash
+.venv/bin/python prepare_tacotron2_mels.py \
+  --dataset-root data/LJSpeech-1.1 \
+  --cache-dir data/tacotron2_ljspeech_mels \
+  --device cpu
+```
+
+```bash
+MPLBACKEND=Agg .venv/bin/python train.py \
+  --config-name experiments/v1_msd_medium_tacotron2_finetune \
+  datasets.root=data/LJSpeech-1.1 \
+  datasets.tacotron2_mel_dir=data/tacotron2_ljspeech_mels \
+  trainer.from_pretrained=saved/v1_msd_medium_groups8_preemphasis0_85_final/best_nisqa.pth \
+  trainer.resume_from=null \
+  mel._target_=src.transforms.tacotron2_mel.Tacotron2LogMelSpectrogram \
+  audio.fmax_input=8000 \
+  audio.fmax_loss=8000 \
+  dataloader.batch_size=16 \
+  dataloader.num_workers=2 \
+  writer.mode=online
+```
+
+## Evaluate NISQA-TTS MOS
+
+### Score generated WAVs
+
+
+```bash
+WAV_DIR="$PWD/results/assignment_synthesis"
+MOS_DIR="$PWD/results/assignment_mos"
+mkdir -p "$MOS_DIR"
+(
+  cd NISQA
+  MPLBACKEND=Agg ../.venv/bin/python run_predict.py \
+    --mode predict_dir \
+    --pretrained_model weights/nisqa_tts.tar \
+    --data_dir "$WAV_DIR" \
+    --bs 8 \
+    --output_dir "$MOS_DIR"
+)
+```
+
+The predictor saves per-file scores in `results/assignment_mos/NISQA_results.csv`.
+
